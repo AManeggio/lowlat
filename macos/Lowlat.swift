@@ -38,6 +38,7 @@ final class Host: ObservableObject {
     @Published var vaultSelection = ""
     @Published var vaultMessage = ""
     private var vaultSession: String?
+    @Published private(set) var usesRBW = false
     private var process: Process?
     private let service = "com.lowlat.host.session"
 
@@ -151,15 +152,15 @@ final class Host: ObservableObject {
             accountMessage = "Could not reach the login server: \(error.localizedDescription)"
         }
     }
-    private static func bwPath() -> String? {
+    private static func cliPath(_ name: String) -> String? {
         let directories = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
             + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
-        return directories.map { URL(fileURLWithPath: $0).appendingPathComponent("bw").path }
+        return directories.map { URL(fileURLWithPath: $0).appendingPathComponent(name).path }
             .first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     private static func runBW(_ arguments: [String], session: String? = nil, password: String? = nil) throws -> Data {
-        guard let path = bwPath() else {
+        guard let path = cliPath("bw") else {
             throw NSError(domain: "Bitwarden", code: 1, userInfo: [NSLocalizedDescriptionKey: "Bitwarden CLI (bw) was not found. Install it and try again."])
         }
         let task = Process()
@@ -184,12 +185,57 @@ final class Host: ObservableObject {
         return data
     }
 
+    private static func runRBW(_ arguments: [String], allowFailure: Bool = false) throws -> (Int32, Data) {
+        guard let path = cliPath("rbw") else {
+            throw NSError(domain: "Bitwarden", code: 1, userInfo: [NSLocalizedDescriptionKey: "rbw was not found."])
+        }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        let searchPath = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        environment["PATH"] = ([environment["PATH"]].compactMap { $0 } + searchPath).joined(separator: ":")
+        task.environment = environment
+        task.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        task.standardOutput = output
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let timeout = DispatchWorkItem {
+            if task.isRunning { task.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 120, execute: timeout)
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        timeout.cancel()
+        guard task.terminationStatus == 0 || allowFailure else {
+            throw NSError(domain: "Bitwarden", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "rbw could not complete the request. Check its account configuration and graphical pinentry, then try again."])
+        }
+        return (task.terminationStatus, data)
+    }
+
     @MainActor func checkVault() async {
         guard vaultState != .working && vaultState != .checking else { return }
         vaultState = .checking
         vaultMessage = "Checking Bitwarden…"
         vaultItems = []
         do {
+            usesRBW = Self.cliPath("rbw") != nil
+            if usesRBW {
+                let (result, _) = try await Task.detached { try Self.runRBW(["unlocked"], allowFailure: true) }.value
+                if result == 0 {
+                    await searchVault()
+                } else {
+                    let (_, config) = try await Task.detached { try Self.runRBW(["config", "show"]) }.value
+                    let object = try JSONSerialization.jsonObject(with: config) as? [String: Any]
+                    let configured = (object?["email"] as? String)?.isEmpty == false
+                    vaultState = configured ? .locked : .loggedOut
+                    vaultMessage = configured
+                        ? "Unlock rbw using its configured pinentry prompt."
+                        : "Enter your Bitwarden email to configure rbw, then sign in using its pinentry prompt."
+                }
+                return
+            }
             let session = vaultSession
             let data = try await Task.detached { try Self.runBW(["status"], session: session) }.value
             guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -218,6 +264,26 @@ final class Host: ObservableObject {
     @MainActor func unlockVault() async {
         let loggedOut = vaultState == .loggedOut
         let address = vaultEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        if usesRBW {
+            guard !loggedOut || !address.isEmpty else {
+                vaultMessage = "Enter your Bitwarden email."
+                return
+            }
+            vaultState = .working
+            vaultMessage = "Waiting for the rbw pinentry prompt…"
+            do {
+                if loggedOut {
+                    _ = try await Task.detached { try Self.runRBW(["config", "set", "email", address]) }.value
+                }
+                _ = try await Task.detached { try Self.runRBW(["login"]) }.value
+                _ = try await Task.detached { try Self.runRBW(["unlock"]) }.value
+                await searchVault()
+            } catch {
+                vaultState = loggedOut ? .loggedOut : .locked
+                vaultMessage = error.localizedDescription
+            }
+            return
+        }
         guard !vaultPassword.isEmpty, !loggedOut || !address.isEmpty else {
             vaultMessage = "Enter your Bitwarden email and master password."
             return
@@ -251,12 +317,24 @@ final class Host: ObservableObject {
         vaultMessage = "Searching for Parsec…"
         do {
             let session = vaultSession
-            let data = try await Task.detached { try Self.runBW(["list", "items", "--search", "Parsec"], session: session) }.value
+            let rbw = usesRBW
+            let data = try await Task.detached {
+                if rbw { return try Self.runRBW(["search", "--raw", "Parsec"]).1 }
+                return try Self.runBW(["list", "items", "--search", "Parsec"], session: session)
+            }.value
             guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
                 throw NSError(domain: "Bitwarden", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bitwarden returned an invalid item list."])
             }
             vaultItems = items.compactMap { item in
-                guard let id = item["id"] as? String, let login = item["login"] as? [String: Any], let username = login["username"] as? String, !username.isEmpty else { return nil }
+                guard let id = item["id"] as? String else { return nil }
+                let username: String?
+                if rbw {
+                    guard item["type"] as? String == "Login" else { return nil }
+                    username = item["user"] as? String
+                } else {
+                    username = (item["login"] as? [String: Any])?["username"] as? String
+                }
+                guard let username, !username.isEmpty else { return nil }
                 return VaultItem(id: id, name: item["name"] as? String ?? "Parsec", username: username)
             }
             vaultSelection = vaultItems.first?.id ?? ""
@@ -272,11 +350,15 @@ final class Host: ObservableObject {
         guard !vaultSelection.isEmpty else { return }
         let id = vaultSelection
         let session = vaultSession
+        let rbw = usesRBW
         vaultState = .working
         do {
-            let data = try await Task.detached { try Self.runBW(["get", "item", id], session: session) }.value
+            let data = try await Task.detached {
+                if rbw { return try Self.runRBW(["get", "--raw", id]).1 }
+                return try Self.runBW(["get", "item", id], session: session)
+            }.value
             guard let item = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let login = item["login"] as? [String: Any],
+                  let login = item[rbw ? "data" : "login"] as? [String: Any],
                   let username = login["username"] as? String, !username.isEmpty,
                   let secret = login["password"] as? String, !secret.isEmpty else {
                 throw NSError(domain: "Bitwarden", code: 5, userInfo: [NSLocalizedDescriptionKey: "This item does not have both a username and password."])
@@ -344,16 +426,20 @@ struct SettingsView: View {
                     }
                     if host.vaultState == .loggedOut {
                         TextField("Bitwarden email", text: $host.vaultEmail)
-                        SecureField("Bitwarden master password", text: $host.vaultPassword)
-                        SecureField("Bitwarden two-step code (optional)", text: $host.vaultCode)
-                        Picker("Two-step method", selection: $host.vaultMethod) {
-                            Text("Authenticator").tag("0")
-                            Text("Email").tag("1")
-                            Text("YubiKey OTP").tag("3")
+                        if !host.usesRBW {
+                            SecureField("Bitwarden master password", text: $host.vaultPassword)
+                            SecureField("Bitwarden two-step code (optional)", text: $host.vaultCode)
+                            Picker("Two-step method", selection: $host.vaultMethod) {
+                                Text("Authenticator").tag("0")
+                                Text("Email").tag("1")
+                                Text("YubiKey OTP").tag("3")
+                            }
                         }
                         Button("Sign In to Bitwarden") { Task { await host.unlockVault() } }
                     } else if host.vaultState == .locked {
-                        SecureField("Bitwarden master password", text: $host.vaultPassword)
+                        if !host.usesRBW {
+                            SecureField("Bitwarden master password", text: $host.vaultPassword)
+                        }
                         Button("Unlock Bitwarden") { Task { await host.unlockVault() } }
                     } else if host.vaultState == .choices && !host.vaultItems.isEmpty {
                         Picker("Parsec login", selection: $host.vaultSelection) {
