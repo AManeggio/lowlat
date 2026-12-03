@@ -240,6 +240,13 @@ distributions ship it, offers VA-API no encoder at all.
 
 ## Hosting on macOS
 
+Build the menu bar app with `scripts/build-macos-app.sh` and open
+`target/Lowlat.app`. Open **Settings** from its menu, sign in with your
+Parsec email and password, and enter a two-factor code if your account uses
+one. The app keeps the resulting session in Keychain. Stop hosting before
+signing out. The menu bar app requires macOS 13 or later.
+
+
 Build on a Mac with the Xcode command-line tools and run `lowlatd` from your signed-in graphical
 session.
 
