@@ -25,7 +25,8 @@ lowlat-inject.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 # The display source names plane and format types from the capture interface.
 drm.workspace = true
-# The vblank poll: one fd in the loop's own wait, polled rather than slept.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# The vblank poll on Linux and the watchdog in the timed-stream probe.
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -36,6 +37,9 @@ lowlat-drivers.workspace = true
 # The host's own display: plugged, held at its mode and bound to the host
 # through the display driver's controller, which is this workspace's.
 lowlat-vdd-ctl.workspace = true
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 [dev-dependencies]
 # The allocation counter behind the per-report path's assertion.

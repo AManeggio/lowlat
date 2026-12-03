@@ -60,6 +60,9 @@ mod sys;
 #[cfg(windows)]
 #[path = "stream/windows.rs"]
 mod sys;
+#[cfg(target_os = "macos")]
+#[path = "stream/macos.rs"]
+mod sys;
 
 /// Seats, and therefore the compile-time guest cap.
 pub const MAX_SEATS: usize = gate::MAX_GUESTS;
@@ -112,7 +115,11 @@ const POLL_MS: f64 = 1.0;
 /// static (panel self-refresh) and a controller that simply never answers, so
 /// neither can hold the stream. A tick that fires on the bound carries the
 /// previous picture, which the digest already suppresses.
+#[cfg(not(target_os = "macos"))]
 const VBLANK_CAP_MS: f64 = 50.0;
+// ScreenCaptureKit can stop delivering once the desktop goes idle.
+#[cfg(target_os = "macos")]
+const VBLANK_CAP_MS: f64 = 0.0;
 
 /// How long the stream start waits for one vblank event before deciding the
 /// display has none.
@@ -1368,6 +1375,7 @@ pub struct Config {
     /// environment (`LOWLAT_VULKAN_ENCODE=1`) is read beside this, so a rig
     /// reaches it without a flag.
     pub prefer_vulkan: bool,
+    /// Synthetic width/height, or a capture size limit on macOS (zero means native).
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -4058,8 +4066,9 @@ fn encode_loop<E: Encoder + FromDevice>(
         Codec::H264 => Marker::BLUE,
         Codec::H265 => Marker::GREEN,
     };
-    let mut source =
-        Synthetic::with_detail(config.width, config.height, config.detail_rows).with_marker(marker);
+    let mut source = display.is_none().then(|| {
+        Synthetic::with_detail(config.width, config.height, config.detail_rows).with_marker(marker)
+    });
     // The configuration speaks decimal megabits; the control path runs in
     // mebibits. Converted once, here and at the live change below.
     let mut budget = Budget::new(
@@ -4710,11 +4719,7 @@ fn encode_loop<E: Encoder + FromDevice>(
                 lowlat_common::clock::Time::now(),
             ));
 
-            let synthetic = if display.is_none() {
-                Some(source.acquire())
-            } else {
-                None
-            };
+            let synthetic = source.as_mut().map(Synthetic::acquire);
             let captured_at = ready
                 .map(|got| got.at)
                 .or_else(|| synthetic.as_ref().map(|frame| frame.captured_at))
@@ -5499,6 +5504,11 @@ fn collect<E: Encoder>(
                     coded,
                     largest,
                 };
+            }
+            #[cfg(target_os = "macos")]
+            Ok(Poll::Dropped { requested_keyframe }) => {
+                in_flight.pop_front();
+                wanted |= requested_keyframe;
             }
             Ok(Poll::Pending) => {
                 return Collected {
@@ -9059,6 +9069,42 @@ mod tests {
             "the first frame a joining guest received was not a refresh"
         );
         println!("received {received} frames, {bytes} bytes");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a signed-in Mac with Screen Recording permission"]
+    fn macos_stream_keeps_delivering_scaled_capture() {
+        let stream = Stream::start(Config {
+            backend: None,
+            display: true,
+            full_fps: true,
+            width: 1280,
+            height: 720,
+            ..test_config(Codec::H264)
+        });
+        let wake = lowlat_net::Wake::new().expect("wake");
+        let seat = stream
+            .seats()
+            .take(
+                wake.handle().expect("handle"),
+                wake.handle().expect("second handle"),
+                Declared::default(),
+            )
+            .expect("a free seat");
+        let mut received = 0;
+        until_within(5_000.0, "scaled macOS frames", || {
+            while let Some(frame) = seat.next_frame() {
+                if received == 0 {
+                    assert!(is_keyframe(&frame));
+                }
+                assert!(frame.bytes().starts_with(&[0, 0, 0, 1]));
+                received += 1;
+            }
+            received >= 60
+        });
+        let (width, height) = stream.picture().expect("published capture size");
+        assert!(width <= 1280 && height <= 720 && width % 2 == 0 && height % 2 == 0);
     }
 
     /// Write what a seated guest actually receives, so the exact bytes can be

@@ -99,6 +99,7 @@ impl Clipboard {
     }
 
     /// Whether the desktop's clipboard may reach this guest.
+    #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) const fn gives_to(self, owner: bool) -> bool {
         owner || matches!(self, Self::Both)
     }
@@ -108,6 +109,7 @@ impl Clipboard {
     /// monitors to skip -- a password manager's -- an owner's alone**. The
     /// mark is the system's own word for that, honoured where the system has
     /// one (docs/07-platforms.md section 5.1).
+    #[cfg(any(not(target_os = "macos"), test))]
     const fn reaches(self, owner: bool, marked: bool) -> bool {
         self.gives_to(owner) && (owner || !marked)
     }
@@ -418,6 +420,7 @@ pub(crate) fn on_message(
 /// **Non-zero, and one the peer already has words for.** A peer carries on
 /// through a zero, and a value outside its own enumeration shows as a blank
 /// reason rather than as one.
+#[cfg(not(target_os = "macos"))]
 const KICKED: i32 = 5;
 
 /// Act on what a tray asked for, saying who asked.
@@ -446,6 +449,7 @@ pub(crate) fn on_action(
 }
 
 /// End a guest's session because the desk asked, saying who did.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn kick_at_desk(seam: &mut Admission, guest: u32, by: &str) {
     if seam.kick_guest(guest, KICKED) {
         lowlat_common::log_info!("lowlatd: guest {guest} kicked, asked by {by}");
@@ -458,6 +462,7 @@ pub(crate) fn kick_at_desk(seam: &mut Admission, guest: u32, by: &str) {
 ///
 /// **The same reader a guest's request goes to**, so what a tray may change
 /// and what a guest may change are one rule rather than two that drift.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn change_at_desk(seam: &mut Admission, settings: &Settings, config: &[u8], by: &str) {
     let listed = Display::outputs();
     let described = describe(
@@ -490,6 +495,7 @@ pub(crate) fn change_at_desk(seam: &mut Admission, settings: &Settings, config: 
 /// the display devices enumerated, which is not something to do twenty times a
 /// second for an icon.
 #[derive(Debug, Default)]
+#[cfg(not(target_os = "macos"))]
 pub(crate) struct Shown {
     captured: u32,
     output: String,
@@ -503,6 +509,7 @@ pub(crate) struct Shown {
 ///
 /// **Whether anybody needs to hear it is the caller's decision**, which
 /// compares against what it last sent; this only says what is true now.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn state(
     seam: &Admission,
     shown: &mut Shown,
@@ -561,6 +568,7 @@ pub(crate) fn state(
 
 /// The qualities in the order [`crate::tray::QUALITIES`] names them, so the
 /// words are written once, there.
+#[cfg(any(not(target_os = "macos"), test))]
 const QUALITY_ORDER: [lowlat_host::stream::Quality; 3] = [
     lowlat_host::stream::Quality::LowestLatency,
     lowlat_host::stream::Quality::Balanced,
@@ -568,6 +576,7 @@ const QUALITY_ORDER: [lowlat_host::stream::Quality; 3] = [
 ];
 
 /// A quality as the desk's words name it.
+#[cfg(any(not(target_os = "macos"), test))]
 fn quality_word(quality: lowlat_host::stream::Quality) -> &'static str {
     QUALITY_ORDER
         .iter()
@@ -577,6 +586,7 @@ fn quality_word(quality: lowlat_host::stream::Quality) -> &'static str {
 }
 
 /// The quality a desk's word names, if it names one.
+#[cfg(any(not(target_os = "macos"), test))]
 fn quality_named(word: &str) -> Option<lowlat_host::stream::Quality> {
     crate::tray::QUALITIES
         .iter()
@@ -590,6 +600,7 @@ fn quality_named(word: &str) -> Option<lowlat_host::stream::Quality> {
 /// **The frame rate is clamped as a guest's is** (`ceiling`, the same rule);
 /// zero, which a guest's message cannot ask since there it means "no change",
 /// is the display's own rate.
+#[cfg(any(not(target_os = "macos"), test))]
 fn asked_at_desk(
     ask: &serde_json::Value,
     running: lowlat_host::stream::LiveVideo,
@@ -625,6 +636,7 @@ fn asked_at_desk(
 
 /// The highest congestion level a stream takes: adaptive, past the three
 /// tunings.
+#[cfg(any(not(target_os = "macos"), test))]
 const HIGHEST_LEVEL: usize = 3;
 
 /// Set what only the desk sets -- the frame rate, the quality, the congestion
@@ -632,6 +644,7 @@ const HIGHEST_LEVEL: usize = 3;
 /// two**, which are the hosting application's settings, so the desk has this
 /// path of its own; an owner's guest still sets the frame rate through its
 /// own client, by the rule a guest's request goes through.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn set_at_desk(
     seam: &mut Admission,
     settings: &Settings,
@@ -689,6 +702,7 @@ fn ceiling(video: &Video, listed: &[Selectable]) -> u32 {
 /// **Sent rather than offered, because that is the shape the message has.**
 /// Copied text travels as an application message with no request behind it, so
 /// a host that waited to be asked would never send one.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn clipboard_to_guests(
     seam: &mut Admission,
     settings: &Settings,

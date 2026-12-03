@@ -13,19 +13,18 @@
 
 // The service is written once; what the session's side of it is, is the
 // platform's (docs/impl-plan-windows.md). The channel, the bus, the seat and
-// the tray are how Linux's session side is reached. No host runs on macOS
-// (docs/impl-plan-macos.md), so there it says so and exits.
-#[cfg(any(target_os = "linux", windows))]
+// the tray are how Linux's session side is reached.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod app;
 #[cfg(target_os = "linux")]
 mod channel;
 #[cfg(target_os = "linux")]
 mod dbus;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod display;
 #[cfg(target_os = "linux")]
 mod seat;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod service;
 #[cfg(target_os = "linux")]
 #[path = "session_side/linux.rs"]
@@ -33,9 +32,16 @@ mod session_side;
 #[cfg(windows)]
 #[path = "session_side/windows.rs"]
 mod session_side;
+#[cfg(target_os = "macos")]
+#[path = "session_side/macos.rs"]
+mod session_side;
 #[cfg(target_os = "linux")]
 mod sni;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, test))]
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "only the shared tray tests run on macOS")
+)]
 mod tray;
 #[cfg(windows)]
 mod windows_clipboard;
@@ -46,12 +52,12 @@ mod windows_service;
 #[cfg(windows)]
 mod windows_tray;
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn main() {
     service::main();
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn main() {
     eprintln!("lowlatd: no host runs on this platform");
     std::process::exit(1);

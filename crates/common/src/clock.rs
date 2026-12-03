@@ -24,6 +24,11 @@ impl Time {
     pub fn now() -> Self {
         Self(Instant::now())
     }
+
+    /// Subtract a measured age on the monotonic clock.
+    pub fn checked_sub(self, age: Duration) -> Option<Self> {
+        self.0.checked_sub(age).map(Self)
+    }
 }
 
 /// Milliseconds from `begin` to `end`, fractional.

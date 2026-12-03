@@ -104,15 +104,21 @@ const UNREAD_MARKER_ADDRESS: SocketAddr =
 /// What a host with no session says, in the words of the platform it runs on.
 #[cfg(windows)]
 const NOT_LOGGED_IN: &str = "lowlatd: not logged in, KESSEL_SESSION is read from %ProgramData%\\lowlat\\lowlatd.env and lowlat-login.py --install obtains it";
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const NOT_LOGGED_IN: &str = "lowlatd: not logged in, KESSEL_SESSION is read from /etc/lowlat/lowlatd.env and lowlat-login --install obtains it";
 
 /// Why capture was refused, again in the platform's own terms: on Linux the
 /// privilege is the answer, on Windows the session the host runs in.
 #[cfg(windows)]
 const CAPTURE_REFUSED: &str = "a display is lit and its framebuffer cannot be reached; the host must run in the console session, or --synth to generate pictures instead";
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 const CAPTURE_REFUSED: &str = "a display is lit and its framebuffer cannot be reached; this needs the capture privilege, or --synth to generate pictures instead";
+
+#[cfg(target_os = "macos")]
+const NOT_LOGGED_IN: &str =
+    "lowlatd: set KESSEL_SESSION in your environment before starting the host";
+#[cfg(target_os = "macos")]
+const CAPTURE_REFUSED: &str = "ScreenCaptureKit needs macOS 12.3 or later and Screen Recording access. Run lowlatd --request-permissions from your graphical session";
 
 #[tokio::main]
 pub(crate) async fn main() {
@@ -360,6 +366,7 @@ fn report_microphone(heard: &lowlat_host::microphone::Receiver) {
 /// is no reason to run one without it and no flag to. A machine with no sound
 /// server says so once and the session runs regardless, which is the same
 /// answer switching it off would have given.
+#[cfg(not(target_os = "macos"))]
 fn audio_config() -> lowlat_audio::Config {
     lowlat_audio::Config {
         server: sound_server(),
@@ -380,6 +387,7 @@ fn audio_config() -> lowlat_audio::Config {
 /// The session's sound server's socket, which only Linux has: on Windows the
 /// system's sound service is the one there is, so a socket named there is
 /// refused with a line rather than carried.
+#[cfg(not(target_os = "macos"))]
 fn sound_server() -> Option<String> {
     let named = flag("--audio-server");
     if cfg!(windows) && named.is_some() {
@@ -392,7 +400,7 @@ fn sound_server() -> Option<String> {
 }
 
 /// A small text file's contents, trimmed; empty when it cannot be read.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn read(path: &str) -> String {
     std::fs::read_to_string(path)
         .map(|s| s.trim().to_string())
@@ -400,7 +408,7 @@ fn read(path: &str) -> String {
 }
 
 /// The machine's own name: the kernel's on Linux, the system's on Windows.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn host_name() -> String {
     read("/proc/sys/kernel/hostname")
 }
@@ -412,7 +420,7 @@ fn host_name() -> String {
 
 /// What the advertisement says this machine is: its system, that system's
 /// version, the platform's own word for itself, and the listing's identifier.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 fn platform_fields() -> (&'static str, String, &'static str, String) {
     (
         "linux",
@@ -544,6 +552,52 @@ fn fresh_device_id() -> String {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn host_name() -> String {
+    let mut name = [0u8; 256];
+    if unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return String::new();
+    }
+    let len = name
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..len]).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_fields() -> (&'static str, String, &'static str, String) {
+    let version = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        .unwrap_or_default();
+    let mut uuid = [0u8; 16];
+    let timeout = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    let id = if unsafe { libc::gethostuuid(uuid.as_mut_ptr(), &raw const timeout) } == 0 {
+        uuid.iter().map(|byte| format!("{byte:02x}")).collect()
+    } else {
+        String::new()
+    };
+    ("macOS", version, "macos", id)
+}
+
+#[cfg(target_os = "macos")]
+fn stream_size(value: &str) -> Result<(u32, u32), &'static str> {
+    let valid = || {
+        let (width, height) = value.split_once('x')?;
+        let width = width.parse::<u32>().ok()?;
+        let height = height.parse::<u32>().ok()?;
+        (width >= 2 && height >= 2).then_some((width, height))
+    };
+    valid().ok_or("--stream-size expects WIDTHxHEIGHT, with both dimensions at least 2")
+}
+
 /// The signaling address from what the configuration names: the public service
 /// when it names none, and a name without a scheme is a secure socket.
 fn signaling_url(configured: &str) -> String {
@@ -624,6 +678,7 @@ pub(crate) struct Introduced {
     pub(crate) from: String,
     /// The account's name, or empty for a peer the service did not name.
     /// Read by the tray.
+    #[cfg(not(target_os = "macos"))]
     pub(crate) name: String,
 }
 
@@ -692,6 +747,32 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // answered.
     let args: Vec<String> = std::env::args().skip(1).collect();
     let program = program_of(args.iter().map(String::as_str));
+    #[cfg(target_os = "macos")]
+    {
+        if flag_set("--help") {
+            println!(
+                "lowlatd [--name NAME] [--outputs] [--output display-ID] [--stream-size WIDTHxHEIGHT] [--fps N] [--bitrate MBPS] [--codec h264|hevc]"
+            );
+            println!(
+                "Run lowlatd --request-permissions to request Screen Recording and Accessibility access."
+            );
+            return Ok(());
+        }
+        if flag_set("--request-permissions") {
+            let screen = lowlat_host::display::Display::request_capture_access();
+            let input = lowlat_host::inject::request_post_access();
+            println!(
+                "Screen Recording: {}",
+                if screen { "granted" } else { "pending" }
+            );
+            println!(
+                "Accessibility: {}",
+                if input { "granted" } else { "pending" }
+            );
+            return Ok(());
+        }
+    }
+
     // **Off by default and worth having at all only for input.** Nothing else
     // in this program says anything at this level, so the switch is in
     // practice "log every key as it is expanded", which is the one fault that
@@ -788,6 +869,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    let capture_size = if flag_set("--stream-size") {
+        if flag_set("--synth") {
+            return Err("use --width and --height with --synth".into());
+        }
+        Some(stream_size(&flag("--stream-size").unwrap_or_default())?)
+    } else {
+        None
+    };
+
     // **Not configured is not a failure.** A host that has been installed and
     // not yet logged in is an expected state, and a unit that failed on it
     // would be restarted into it every few seconds until somebody did; so
@@ -876,6 +967,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let height: u32 = flag("--height")
         .and_then(|v| v.parse().ok())
         .unwrap_or(HEIGHT);
+    #[cfg(target_os = "macos")]
+    let (width, height) = if flag_set("--synth") {
+        (width, height)
+    } else {
+        capture_size.unwrap_or((0, 0))
+    };
     // **Absent means the captured display's own rate**, which is the answer
     // this program cannot give until it has looked at the display, so it is
     // passed on as zero and settled there. A number is a ceiling rather than a
@@ -911,6 +1008,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // display is on, and which device that is can change while this runs.
     let backend = match flag("--encoder").as_deref() {
         Some("vendor" | "nvenc") => Some(lowlat_host::stream::Backend::Vendor),
+        #[cfg(target_os = "macos")]
+        Some("videotoolbox") => Some(lowlat_host::stream::Backend::Vendor),
         Some("open" | "vaapi") => Some(lowlat_host::stream::Backend::Open),
         _ => None,
     };
@@ -972,6 +1071,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // program connects when its session starts, which is not when somebody
     // decides to stream, and nothing on the channel is load bearing either way
     // (docs/07-platforms.md section 5.1).
+    #[cfg(not(target_os = "macos"))]
     let _listening = session_side::listen();
     let mut seam = Admission::new(Config {
         microphone: Some(hear),
@@ -1006,16 +1106,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(lowlat_audio::encode::DEFAULT_BITRATE_KBPS),
             allow_raw_audio: flag_set("--allow-raw-audio"),
-            // **On, with nothing to turn it off.** A host that streams a
-            // desktop streams its sound; the boundary keeps the switch because
-            // an application embedding this library may have its own reasons,
-            // and a daemon has none.
-            audio_on: true,
+            // Enable sound on platforms with desktop audio capture.
+            audio_on: !cfg!(target_os = "macos"),
             // **Off unless asked for**, like the boundary's own default: it
             // costs a packet every ten milliseconds on the control channel and
             // a peer is told to send one only because this said so.
             accept_microphone: flag_set("--accept-microphone"),
+            #[cfg(not(target_os = "macos"))]
             audio: Some(audio_config()),
+            #[cfg(target_os = "macos")]
+            audio: None,
             codec,
             backend,
             cg_level,
@@ -1323,6 +1423,7 @@ async fn session_loop(
                             offer.attempt_id.clone(),
                             Introduced {
                                 from: offer.from.clone(),
+                                #[cfg(not(target_os = "macos"))]
                                 name: offer.user.name.clone(),
                             },
                         );
@@ -1377,7 +1478,7 @@ async fn session_loop(
                                 permissions: lowlat_host::inject::Permissions {
                                     keyboard: offer.permissions.keyboard,
                                     pointer: offer.permissions.mouse,
-                                    gamepad: offer.permissions.gamepad,
+                                    gamepad: !cfg!(target_os = "macos") && offer.permissions.gamepad,
                                 },
                                 owner: offer.is_owner,
                             })

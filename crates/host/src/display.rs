@@ -14,6 +14,9 @@ mod sys;
 #[cfg(windows)]
 #[path = "display/windows.rs"]
 mod sys;
+#[cfg(target_os = "macos")]
+#[path = "display/macos.rs"]
+mod sys;
 
 /// The host's own display, which only Windows has.
 #[cfg(windows)]
@@ -25,7 +28,9 @@ pub(crate) mod own;
 #[path = "display/window.rs"]
 mod window;
 
-pub use sys::{Display, Error, Register, Registration};
+#[cfg(any(target_os = "linux", windows))]
+pub use sys::Register;
+pub use sys::{Display, Error, Registration};
 #[cfg(windows)]
 pub use window::shows_windows;
 

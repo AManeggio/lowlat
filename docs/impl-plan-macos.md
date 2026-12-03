@@ -1,5 +1,7 @@
 # Implementation plan: macOS
 
+This document records the upstream client work. See [Hosting on macOS](../README.md#hosting-on-macos) for the host added in this fork.
+
 **Status:** planned 2026-10-29 at its interview. macOS gets the client only: there is no host on
 macOS and none is planned. The platform seams (M0) come first and the client (M1) after them.
 *Amended 2026-10-29:* M0 built and closed the same day; M1 is next. *Amended 2026-10-29:* M1.1

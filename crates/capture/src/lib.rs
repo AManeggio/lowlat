@@ -18,7 +18,7 @@
 
 // The host's alone, so it builds empty where no host runs (macOS,
 // docs/impl-plan-macos.md).
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 // Each platform has its own backends (docs/impl-plan-windows.md); the frame,
 // the generator and what an output and its pointer are build everywhere.
@@ -38,7 +38,7 @@ pub mod duplication;
 pub mod gl;
 #[cfg(target_os = "linux")]
 pub mod mode;
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", windows)))]
 mod reference;
 #[cfg(target_os = "linux")]
 pub mod scanout;

@@ -6,7 +6,7 @@
 
 // The host's alone, so it builds empty where no host runs (macOS,
 // docs/impl-plan-macos.md).
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_debug_implementations)]
 #![deny(clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used)]
@@ -26,6 +26,7 @@
 // The devices are each platform's; what a guest's input is before it lands on
 // one -- the events and the pads -- builds everywhere. The usage table is the
 // platform's own translation of a keyboard's keys, under one name.
+#[cfg(any(target_os = "linux", windows, test))]
 pub mod answers;
 pub mod event;
 pub mod gamepad;
@@ -74,3 +75,8 @@ pub use scope::{Judge, Scope};
 pub use uinput::{Devices, console_takes_the_chord};
 #[cfg(windows)]
 pub use windows::{Devices, console_takes_the_chord};
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{Devices, console_takes_the_chord, request_post_access};

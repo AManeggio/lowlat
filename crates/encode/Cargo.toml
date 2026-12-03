@@ -10,9 +10,11 @@ authors.workspace = true
 
 [dependencies]
 lowlat-common.workspace = true
+lowlat-capture.workspace = true
+
+[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 # The device interfaces, resolved at runtime and shared with the decoders.
 lowlat-drivers.workspace = true
-lowlat-capture.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The third encoder path, under probe. One interface for import, conversion and

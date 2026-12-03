@@ -1,6 +1,6 @@
 # lowlat
 
-Stream your Linux desktop to any Parsec client.
+Stream your Linux or Mac desktop to a Parsec client.
 
 lowlat is an ultra-low-latency remote desktop host that speaks the Parsec protocol. Unmodified
 Parsec clients connect to it on every platform they already run on, with no plugin, no forked
@@ -143,9 +143,10 @@ same signaling over a second pipe, a data channel on the attempt socket, and
 |---|---|
 | Linux host | primary target |
 | Windows host | in progress: the host, its display driver and the service are built and checked; a package and the gates remain ([docs/impl-plan-windows.md](docs/impl-plan-windows.md)) |
+| macOS host | experimental foreground host on macOS 12.3 or later, with ScreenCaptureKit and VideoToolbox ([setup](#hosting-on-macos)) |
 | Linux client | the client half of the library, and the demo; what decodes on which part is [docs/09-compatibility.md](docs/09-compatibility.md) section 7a |
 | Windows client | the client half of the library, and the demo, as a zip from the build workflow; its gate passed on the development machine ([docs/impl-plan-windows.md](docs/impl-plan-windows.md) W1) |
-| macOS client | the client half of the library on macOS 11 and later, arm64 and x86_64, as one universal static library in a zip from the build workflow, and the demo built from source; its gate passed on the development Mac; no host on macOS ([docs/impl-plan-macos.md](docs/impl-plan-macos.md)) |
+| macOS client | the client half of the library on macOS 11 and later, arm64 and x86_64, as one universal static library in a zip from the build workflow, and the demo built from source; its gate passed on the development Mac ([docs/impl-plan-macos.md](docs/impl-plan-macos.md)) |
 | Guests of a host | any platform with a stock Parsec client, or a browser; nothing to install |
 
 Capture backends and their privilege requirements are covered in
@@ -174,7 +175,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Hosting needs a GPU with a hardware encoder reached through NVENC, VA-API or Vulkan Video,
+On Linux, hosting needs a GPU with a hardware encoder reached through NVENC, VA-API or Vulkan Video,
 and a display device the process may read; there is no software encoder, and a machine without
 a hardware path is refused with the stage that failed named. The matrix of what hosts is
 [docs/09-compatibility.md](docs/09-compatibility.md). Every encoder and graphics interface is
@@ -237,6 +238,41 @@ encodes -- NVIDIA's for NVENC; for VA-API, Mesa's on AMD or Intel's media driver
 loader for Vulkan Video. A Mesa built without the H.264 and HEVC codecs, as some
 distributions ship it, offers VA-API no encoder at all.
 
+## Hosting on macOS
+
+Build on a Mac with the Xcode command-line tools and run `lowlatd` from your signed-in graphical
+session.
+
+```sh
+cargo build --release -p lowlatd
+target/release/lowlatd --request-permissions
+target/release/lowlatd --outputs
+```
+
+Grant **Screen Recording** in System Settings → Privacy & Security. Grant **Accessibility** if
+guests should be able to use the keyboard and mouse. Restart the terminal if macOS asks you to
+after granting access.
+
+To use the public signaling service, run `python3 scripts/kessel-login.py` and export the
+`KESSEL_SESSION` it prints in the shell that launches the host.
+
+```sh
+target/release/lowlatd --name "My Mac" --stream-size 1280x720 --fps 60 --bitrate 6
+```
+
+`--stream-size WIDTHxHEIGHT` sets a maximum encoded size. ScreenCaptureKit scales the selected
+display to fit the box, keeping its aspect ratio and rounding down to even dimensions for NV12.
+The local display keeps its mode. Omit the flag for native resolution, or use `640x480` to send
+fewer pixels. `--output display-ID` selects an ID from `--outputs`. By default the host captures
+the main display.
+
+The capture path hands NV12 surfaces directly to VideoToolbox. It requires hardware encoding,
+uses real-time mode with frame reordering disabled, and selects the dedicated H.264
+low-latency mode where available. H.264 is the default. Use `--codec hevc` to request hardware
+HEVC. The macOS host currently streams 8-bit 4:2:0 video and accepts keyboard and mouse input.
+Desktop audio, clipboard, emulated controllers, and unattended login-screen capture are outside
+this implementation.
+
 ## Documentation
 
 | Document | Contents |
@@ -255,7 +291,7 @@ distributions ship it, offers VA-API no encoder at all.
 | [impl-plan.md](docs/impl-plan.md) | phases and verification gates |
 | [impl-plan-client.md](docs/impl-plan-client.md) | the client's phases and gate |
 | [impl-plan-windows.md](docs/impl-plan-windows.md) | the Windows phases: the client, the host, its display and input drivers |
-| [impl-plan-macos.md](docs/impl-plan-macos.md) | the macOS phases: the platform seams, then the client; no host |
+| [impl-plan-macos.md](docs/impl-plan-macos.md) | the upstream macOS client plan and platform seams |
 | [changelog.md](docs/changelog.md) | working log, newest first |
 
 ## License

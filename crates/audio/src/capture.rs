@@ -18,13 +18,19 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::{Error, FRAME_BYTES};
+use crate::Error;
+#[cfg(any(not(target_os = "macos"), test))]
+use crate::FRAME_BYTES;
 
 #[cfg(target_os = "linux")]
 #[path = "capture/linux.rs"]
 mod sys;
 #[cfg(windows)]
 #[path = "capture/windows.rs"]
+mod sys;
+
+#[cfg(target_os = "macos")]
+#[path = "capture/macos.rs"]
 mod sys;
 
 pub use sys::outputs;
@@ -182,6 +188,7 @@ impl Wanted {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn generation(&self) -> u32 {
         self.asked.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -300,12 +307,14 @@ impl Drop for Capture {
 }
 
 /// Whole frames out of whatever the source delivers, handed to the sink.
+#[cfg(any(not(target_os = "macos"), test))]
 struct Frames<S> {
     sink: S,
     /// Bytes of a frame that have arrived, waiting for the rest.
     partial: Vec<u8>,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 impl<S: FnMut(&[u8])> Frames<S> {
     fn new(sink: S) -> Self {
         Self {
@@ -343,11 +352,16 @@ impl<S: FnMut(&[u8])> Frames<S> {
 }
 
 /// What the loop is given: the fixed half, and where to read the rest.
+#[cfg_attr(
+    target_os = "macos",
+    allow(dead_code, reason = "macOS declines audio capture")
+)]
 struct Settings {
     server: Option<String>,
     wanted: Arc<Wanted>,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl Settings {
     /// What is asked for now.
     fn live(&self) -> Live {

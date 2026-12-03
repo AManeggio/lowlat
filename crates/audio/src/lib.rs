@@ -16,9 +16,8 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-/// The desktop's own output, captured for a host: Linux and Windows alone,
-/// the platforms a host runs on.
-#[cfg(any(target_os = "linux", windows))]
+/// The desktop's own output, captured for a host on Linux or Windows.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod capture;
 pub mod decode;
 pub mod encode;
@@ -57,7 +56,7 @@ static ALLOC: lowlat_common::alloc_counter::Counting = lowlat_common::alloc_coun
 
 #[cfg(windows)]
 pub use capture::Application;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub use capture::{Capture, Config, Live, Output, Wanted, outputs};
 pub use decode::Decoder;
 pub use encode::Encoder;

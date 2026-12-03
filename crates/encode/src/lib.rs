@@ -5,7 +5,7 @@
 
 // The host's alone, so it builds empty where no host runs (macOS,
 // docs/impl-plan-macos.md).
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 // Phase 5 lands the hardware backend; Phase 11 the software one.
 
@@ -16,14 +16,17 @@
 #[cfg(windows)]
 pub mod amf;
 pub mod bitstream;
+#[cfg(any(target_os = "linux", windows))]
 pub use lowlat_drivers::cuda;
 /// The device the vendor encoder is bound to on Windows, re-exported for the
 /// stream that opens one.
 #[cfg(windows)]
 pub use lowlat_drivers::d3d11;
+#[cfg(any(target_os = "linux", windows))]
 pub(crate) use lowlat_drivers::ffi;
 pub mod h264;
 pub mod h265;
+#[cfg(any(target_os = "linux", windows))]
 pub mod nvenc;
 /// The generator's frames written into a texture of the encoder's device
 /// (Windows).
@@ -135,6 +138,9 @@ pub enum Poll<'a> {
     /// Nothing finished yet. **Not an error and not a wait**: the caller goes
     /// round its loop and asks again.
     Pending,
+    /// VideoToolbox discarded this submission before coding it.
+    #[cfg(target_os = "macos")]
+    Dropped { requested_keyframe: bool },
 }
 
 /// One video encoder.
