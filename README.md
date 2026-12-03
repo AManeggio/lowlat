@@ -244,7 +244,7 @@ Build the menu bar app with `scripts/build-macos-app.sh` and open
 `target/Lowlat.app`. Open **Settings** from its menu, sign in with your
 Parsec email and password, and enter a two-factor code if your account uses
 one. Choose **Use Bitwarden** to unlock or sign in to the Bitwarden CLI vault,
-search for Parsec items, and fill a selected login. The app prefers `rbw` when
+search for Parsec items, and fill a selected login and its two-factor code when available. The app prefers `rbw` when
 it is installed, using its configured graphical pinentry for sign-in and unlock.
 Otherwise it uses `bw`. The app keeps the resulting
 Parsec session in Keychain. Stop hosting before

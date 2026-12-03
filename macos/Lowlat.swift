@@ -38,6 +38,7 @@ final class Host: ObservableObject {
     @Published var vaultSelection = ""
     @Published var vaultMessage = ""
     private var vaultSession: String?
+    private var codeSource: (id: String, rbw: Bool, session: String?, generated: String)?
     @Published private(set) var usesRBW = false
     private var process: Process?
     private let service = "com.lowlat.host.session"
@@ -113,10 +114,17 @@ final class Host: ObservableObject {
         authenticating = true
         accountMessage = "Signing in…"
         var body: [String: Any] = ["email": address, "password": password, "session_scopes": ["ws.host", "ws.client", "api.writer"]]
-        let code = twoFactor.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !code.isEmpty { body["tfa"] = code }
-        defer { authenticating = false; password = ""; twoFactor = "" }
+        var code = twoFactor.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = codeSource
+        defer { authenticating = false; password = ""; twoFactor = ""; codeSource = nil; vaultSession = nil }
         do {
+            if let source, code == source.generated {
+                // Regenerate immediately before sending because TOTP expires.
+                code = try await Task.detached {
+                    try Self.vaultCode(id: source.id, rbw: source.rbw, session: source.session)
+                }.value
+            }
+            if !code.isEmpty { body["tfa"] = code }
             let (status, response) = try await request("POST", path: "/v2/auth", body: body)
             guard (status == 200 || status == 201), let session = response["session_id"] as? String, !session.isEmpty else {
                 accountMessage = refusal(status, response)
@@ -124,7 +132,7 @@ final class Host: ObservableObject {
             }
             if storeToken(session) { accountMessage = "Signed in. You can start hosting." }
         } catch {
-            accountMessage = "Could not reach the login server: \(error.localizedDescription)"
+            accountMessage = "Sign-in failed: \(error.localizedDescription)"
         }
     }
 
@@ -346,6 +354,20 @@ final class Host: ObservableObject {
         }
     }
 
+    private static func vaultCode(id: String, rbw: Bool, session: String?) throws -> String {
+        let data: Data
+        if rbw {
+            data = try runRBW(["code", id]).1
+        } else {
+            data = try runBW(["get", "totp", id, "--raw"], session: session)
+        }
+        guard let code = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !code.isEmpty, code.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            throw NSError(domain: "Bitwarden", code: 6, userInfo: [NSLocalizedDescriptionKey: "Bitwarden did not return a valid two-factor code."])
+        }
+        return code
+    }
+
     @MainActor func selectVaultItem() async {
         guard !vaultSelection.isEmpty else { return }
         let id = vaultSelection
@@ -363,13 +385,33 @@ final class Host: ObservableObject {
                   let secret = login["password"] as? String, !secret.isEmpty else {
                 throw NSError(domain: "Bitwarden", code: 5, userInfo: [NSLocalizedDescriptionKey: "This item does not have both a username and password."])
             }
+            // Discard any code left by a previously selected account.
+            twoFactor = ""
+            codeSource = nil
+            let hasCode = (login["totp"] as? String)?.isEmpty == false
+            var codeFailed = false
+            if hasCode {
+                do {
+                    let code = try await Task.detached { try Self.vaultCode(id: id, rbw: rbw, session: session) }.value
+                    twoFactor = code
+                    codeSource = (id, rbw, session, code)
+                } catch {
+                    codeFailed = true
+                }
+            }
             email = username
             password = secret
             vaultSession = nil
             vaultItems = []
             vaultSelection = ""
             vaultState = .idle
-            vaultMessage = "Credentials filled. Enter a Parsec two-factor code if required, then sign in."
+            if codeFailed {
+                vaultMessage = "Credentials filled, but Bitwarden could not generate a two-factor code. Enter it manually."
+            } else if hasCode {
+                vaultMessage = "Credentials and two-factor code filled."
+            } else {
+                vaultMessage = "Credentials filled. Enter a Parsec two-factor code if required."
+            }
         } catch {
             vaultState = .choices
             vaultMessage = error.localizedDescription
