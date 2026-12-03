@@ -2,6 +2,16 @@ import AppKit
 import SwiftUI
 import Security
 
+struct VaultItem: Identifiable {
+    let id: String
+    let name: String
+    let username: String
+}
+
+enum VaultState {
+    case idle, checking, loggedOut, locked, choices, working
+}
+
 final class Host: ObservableObject {
     @Published var running = false
     @Published var status = "Stopped"
@@ -19,6 +29,15 @@ final class Host: ObservableObject {
     @Published var twoFactor = ""
     @Published var accountMessage = ""
     @Published var authenticating = false
+    @Published var vaultState: VaultState = .idle
+    @Published var vaultEmail = ""
+    @Published var vaultPassword = ""
+    @Published var vaultCode = ""
+    @Published var vaultMethod = "0"
+    @Published var vaultItems: [VaultItem] = []
+    @Published var vaultSelection = ""
+    @Published var vaultMessage = ""
+    private var vaultSession: String?
     private var process: Process?
     private let service = "com.lowlat.host.session"
 
@@ -132,6 +151,149 @@ final class Host: ObservableObject {
             accountMessage = "Could not reach the login server: \(error.localizedDescription)"
         }
     }
+    private static func bwPath() -> String? {
+        let directories = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map(String.init)
+            + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
+        return directories.map { URL(fileURLWithPath: $0).appendingPathComponent("bw").path }
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private static func runBW(_ arguments: [String], session: String? = nil, password: String? = nil) throws -> Data {
+        guard let path = bwPath() else {
+            throw NSError(domain: "Bitwarden", code: 1, userInfo: [NSLocalizedDescriptionKey: "Bitwarden CLI (bw) was not found. Install it and try again."])
+        }
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: path)
+        task.arguments = arguments
+        var environment = ProcessInfo.processInfo.environment
+        if let session { environment["BW_SESSION"] = session }
+        if let password { environment["LOWLAT_BW_PASSWORD"] = password }
+        environment["BW_NOINTERACTION"] = "true"
+        task.environment = environment
+        task.standardInput = FileHandle.nullDevice
+        let output = Pipe()
+        task.standardOutput = output
+        // Do not surface CLI output that might contain vault secrets.
+        task.standardError = FileHandle.nullDevice
+        try task.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        guard task.terminationStatus == 0 else {
+            throw NSError(domain: "Bitwarden", code: Int(task.terminationStatus), userInfo: [NSLocalizedDescriptionKey: "Bitwarden command failed. Check your credentials, two-step code, and connection, then try again."])
+        }
+        return data
+    }
+
+    @MainActor func checkVault() async {
+        guard vaultState != .working && vaultState != .checking else { return }
+        vaultState = .checking
+        vaultMessage = "Checking Bitwarden…"
+        vaultItems = []
+        do {
+            let session = vaultSession
+            let data = try await Task.detached { try Self.runBW(["status"], session: session) }.value
+            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let state = object["status"] as? String else {
+                throw NSError(domain: "Bitwarden", code: 2, userInfo: [NSLocalizedDescriptionKey: "Bitwarden returned an invalid status."])
+            }
+            switch state {
+            case "unlocked":
+                await searchVault()
+            case "locked":
+                vaultState = .locked
+                vaultMessage = "Enter your Bitwarden master password to unlock the vault."
+            case "unauthenticated":
+                vaultState = .loggedOut
+                vaultMessage = "Sign in to Bitwarden to search your vault."
+            default:
+                vaultState = .idle
+                vaultMessage = "Bitwarden returned an unknown status."
+            }
+        } catch {
+            vaultState = .idle
+            vaultMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor func unlockVault() async {
+        let loggedOut = vaultState == .loggedOut
+        let address = vaultEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !vaultPassword.isEmpty, !loggedOut || !address.isEmpty else {
+            vaultMessage = "Enter your Bitwarden email and master password."
+            return
+        }
+        let secret = vaultPassword
+        let code = vaultCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        let method = vaultMethod
+        vaultPassword = ""
+        vaultCode = ""
+        vaultState = .working
+        vaultMessage = loggedOut ? "Signing in to Bitwarden…" : "Unlocking Bitwarden…"
+        do {
+            var args = loggedOut ? ["login", address] : ["unlock"]
+            args += ["--passwordenv", "LOWLAT_BW_PASSWORD", "--raw"]
+            if loggedOut && !code.isEmpty { args += ["--method", method, "--code", code] }
+            let command = args
+            let data = try await Task.detached { try Self.runBW(command, password: secret) }.value
+            guard let session = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), !session.isEmpty else {
+                throw NSError(domain: "Bitwarden", code: 3, userInfo: [NSLocalizedDescriptionKey: "Bitwarden did not return a vault session."])
+            }
+            vaultSession = session
+            await searchVault()
+        } catch {
+            vaultState = loggedOut ? .loggedOut : .locked
+            vaultMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor private func searchVault() async {
+        vaultState = .working
+        vaultMessage = "Searching for Parsec…"
+        do {
+            let session = vaultSession
+            let data = try await Task.detached { try Self.runBW(["list", "items", "--search", "Parsec"], session: session) }.value
+            guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+                throw NSError(domain: "Bitwarden", code: 4, userInfo: [NSLocalizedDescriptionKey: "Bitwarden returned an invalid item list."])
+            }
+            vaultItems = items.compactMap { item in
+                guard let id = item["id"] as? String, let login = item["login"] as? [String: Any], let username = login["username"] as? String, !username.isEmpty else { return nil }
+                return VaultItem(id: id, name: item["name"] as? String ?? "Parsec", username: username)
+            }
+            vaultSelection = vaultItems.first?.id ?? ""
+            vaultState = .choices
+            vaultMessage = vaultItems.isEmpty ? "No Parsec login items found in Bitwarden." : "Choose a login to fill the sign-in form."
+        } catch {
+            vaultState = .idle
+            vaultMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor func selectVaultItem() async {
+        guard !vaultSelection.isEmpty else { return }
+        let id = vaultSelection
+        let session = vaultSession
+        vaultState = .working
+        do {
+            let data = try await Task.detached { try Self.runBW(["get", "item", id], session: session) }.value
+            guard let item = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let login = item["login"] as? [String: Any],
+                  let username = login["username"] as? String, !username.isEmpty,
+                  let secret = login["password"] as? String, !secret.isEmpty else {
+                throw NSError(domain: "Bitwarden", code: 5, userInfo: [NSLocalizedDescriptionKey: "This item does not have both a username and password."])
+            }
+            email = username
+            password = secret
+            vaultSession = nil
+            vaultItems = []
+            vaultSelection = ""
+            vaultState = .idle
+            vaultMessage = "Credentials filled. Enter a Parsec two-factor code if required, then sign in."
+        } catch {
+            vaultState = .choices
+            vaultMessage = error.localizedDescription
+        }
+    }
+
     func start() {
         guard process == nil, save() else { return }
         guard !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { status = "Sign in through Settings"; return }
@@ -174,8 +336,36 @@ struct SettingsView: View {
                     SecureField("Password", text: $host.password)
                         .textContentType(.password)
                     SecureField("Two-factor code (optional)", text: $host.twoFactor)
-                    Button("Sign In") { Task { await host.signIn() } }
-                        .disabled(host.authenticating)
+                    HStack {
+                        Button("Sign In") { Task { await host.signIn() } }
+                            .disabled(host.authenticating || host.vaultState == .working || host.vaultState == .checking)
+                        Button("Use Bitwarden…") { Task { await host.checkVault() } }
+                            .disabled(host.authenticating || host.vaultState == .working || host.vaultState == .checking)
+                    }
+                    if host.vaultState == .loggedOut {
+                        TextField("Bitwarden email", text: $host.vaultEmail)
+                        SecureField("Bitwarden master password", text: $host.vaultPassword)
+                        SecureField("Bitwarden two-step code (optional)", text: $host.vaultCode)
+                        Picker("Two-step method", selection: $host.vaultMethod) {
+                            Text("Authenticator").tag("0")
+                            Text("Email").tag("1")
+                            Text("YubiKey OTP").tag("3")
+                        }
+                        Button("Sign In to Bitwarden") { Task { await host.unlockVault() } }
+                    } else if host.vaultState == .locked {
+                        SecureField("Bitwarden master password", text: $host.vaultPassword)
+                        Button("Unlock Bitwarden") { Task { await host.unlockVault() } }
+                    } else if host.vaultState == .choices && !host.vaultItems.isEmpty {
+                        Picker("Parsec login", selection: $host.vaultSelection) {
+                            ForEach(host.vaultItems) { item in
+                                Text("\(item.name) — \(item.username)").tag(item.id)
+                            }
+                        }
+                        Button("Use Selected Login") { Task { await host.selectVaultItem() } }
+                    }
+                    if !host.vaultMessage.isEmpty {
+                        Text(host.vaultMessage).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                 } else {
                     HStack {
                         Text("Signed in")
@@ -202,7 +392,7 @@ struct SettingsView: View {
             }
             HStack { Button("Request Permissions") { host.permissions() }; Spacer(); Button("Save") { _ = host.save() }.keyboardShortcut(.defaultAction) }
             Text(host.running ? "Stop and restart the host to apply changes." : host.status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-        }.formStyle(.grouped).frame(width: 480, height: 650)
+        }.formStyle(.grouped).frame(width: 480, height: 720)
     }
 }
 

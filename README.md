@@ -243,7 +243,9 @@ distributions ship it, offers VA-API no encoder at all.
 Build the menu bar app with `scripts/build-macos-app.sh` and open
 `target/Lowlat.app`. Open **Settings** from its menu, sign in with your
 Parsec email and password, and enter a two-factor code if your account uses
-one. The app keeps the resulting session in Keychain. Stop hosting before
+one. Choose **Use Bitwarden** to unlock or sign in to the Bitwarden CLI vault,
+search for Parsec items, and fill a selected login. The app keeps the resulting
+Parsec session in Keychain. Stop hosting before
 signing out. The menu bar app requires macOS 13 or later.
 
 
