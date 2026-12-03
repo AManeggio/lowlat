@@ -749,10 +749,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let program = program_of(args.iter().map(String::as_str));
     #[cfg(target_os = "macos")]
     {
-        if flag_set("--help") {
+        if program == Program::Host && flag_set("--help") {
             println!(
                 "lowlatd [--name NAME] [--outputs] [--output display-ID] [--stream-size WIDTHxHEIGHT] [--fps N] [--bitrate MBPS] [--codec h264|hevc]"
             );
+            println!(
+                "  --display-mode WIDTHxHEIGHT[@HZ] changes the selected display for this process."
+            );
+            println!(
+                "  --allow-display-resize allows the owner to change its mode from the client."
+            );
+            println!("  lowlatd display --help lists local display commands.");
             println!(
                 "Run lowlatd --request-permissions to request Screen Recording and Accessibility access."
             );
@@ -794,7 +801,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     match program {
         Program::Session => session_side::session(),
         Program::Tray => session_side::tray(),
+        #[cfg(not(target_os = "macos"))]
         Program::Display => crate::display::main(args.get(1..).unwrap_or(&[])),
+        #[cfg(target_os = "macos")]
+        Program::Display => return crate::display::run(args.get(1..).unwrap_or(&[])).await,
         Program::Service => return control_role(ControlRole::Service),
         Program::Install => return control_role(ControlRole::Install),
         Program::Uninstall => return control_role(ControlRole::Uninstall),
@@ -879,6 +889,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
 
+    #[cfg(target_os = "macos")]
+    let display_mode = if flag_set("--display-mode") {
+        if flag_set("--synth") {
+            return Err("--display-mode requires a real capture output".into());
+        }
+        Some(
+            flag("--display-mode")
+                .unwrap_or_default()
+                .parse::<lowlat_host::display::modes::Request>()?,
+        )
+    } else {
+        None
+    };
+
     // **Not configured is not a failure.** A host that has been installed and
     // not yet logged in is an expected state, and a unit that failed on it
     // would be restarted into it every few seconds until somebody did; so
@@ -887,6 +911,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if session.trim().is_empty() {
         lowlat_common::log_warn!("{}", NOT_LOGGED_IN);
         return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(request) = display_mode {
+        let (id, mode) = lowlat_host::display::modes::set(flag("--output").as_deref(), request)?;
+        lowlat_common::log_info!("lowlatd: {id} set to {mode} until the host exits");
     }
     let server = signaling_url(&std::env::var("KESSEL_WS_SERVER").unwrap_or_default());
     let hostname = host_name();
@@ -1221,6 +1250,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // here would report a stream nobody is producing the moment a display
     // turned out to be a different size from the one that was asked for.
     let settings = app::Settings {
+        #[cfg(target_os = "macos")]
+        allow_display_resize: flag_set("--allow-display-resize") && !flag_set("--synth"),
         accept_microphone: flag_set("--accept-microphone"),
         // **Off unless asked for, and anything unrecognised is off.** One of
         // the two directions ships whatever the person at this machine copied,

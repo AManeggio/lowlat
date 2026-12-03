@@ -122,6 +122,8 @@ impl Clipboard {
 /// read where they are known rather than carried alongside a request for them.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
+    #[cfg(target_os = "macos")]
+    pub(crate) allow_display_resize: bool,
     /// The output asked for, if one was. Empty means whichever was lit first.
     pub(crate) output: String,
     pub(crate) bitrate_mbps: u32,
@@ -323,6 +325,15 @@ pub(crate) fn on_message(
                 .guests()
                 .iter()
                 .any(|seated| seated.number == guest && seated.owner);
+            #[cfg(target_os = "macos")]
+            let relay = |output: &str, size, rotation| {
+                if !settings.allow_display_resize {
+                    return Err("start the host with --allow-display-resize");
+                }
+                crate::session_side::ask_mode(output, size, rotation)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let relay = crate::session_side::ask_mode;
             apply(
                 seam,
                 body,
@@ -330,7 +341,7 @@ pub(crate) fn on_message(
                 &listed,
                 &format!("guest {guest}"),
                 owner,
-                crate::session_side::ask_mode,
+                relay,
             );
             // **Not answered.** The client asks again with 9 the moment it has
             // sent one of these, so an answer here would arrive beside the one
@@ -1446,6 +1457,8 @@ mod tests {
 
     fn settings() -> Settings {
         Settings {
+            #[cfg(target_os = "macos")]
+            allow_display_resize: false,
             accept_microphone: false,
             guest_clipboard: Clipboard::Off,
             output: "card0:DP-2".to_string(),

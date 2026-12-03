@@ -10,6 +10,9 @@ use lowlat_core::video::Rotation;
 
 use super::{Acquired, Capturable, Selectable};
 
+#[path = "macos_mode.rs"]
+pub mod modes;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) struct Mode {

@@ -262,9 +262,30 @@ target/release/lowlatd --name "My Mac" --stream-size 1280x720 --fps 60 --bitrate
 
 `--stream-size WIDTHxHEIGHT` sets a maximum encoded size. ScreenCaptureKit scales the selected
 display to fit the box, keeping its aspect ratio and rounding down to even dimensions for NV12.
-The local display keeps its mode. Omit the flag for native resolution, or use `640x480` to send
+Omit the flag to encode at the display's current pixel resolution, or use `640x480` to send
 fewer pixels. `--output display-ID` selects an ID from `--outputs`. By default the host captures
 the main display.
+
+### Change the actual display mode
+
+Use `display modes` to list the pixel modes Quartz exposes for a display. Pick a listed size and
+optionally specify its refresh rate with `@Hz`.
+
+```sh
+target/release/lowlatd display modes display-1
+target/release/lowlatd display hold display-1 1920x1200@60 --for 10
+target/release/lowlatd --output display-1 --display-mode 1920x1200@60
+```
+
+The hold command works locally without a signaling login. Omit `--for` to hold the mode until
+Ctrl-C. The hosting command applies its mode before advertising and keeps it for the life of the
+process. Quartz restores the session's display settings when the process exits. Mode requests
+use pixel dimensions. The mode listing also shows logical desktop dimensions for HiDPI modes.
+
+Pass `--allow-display-resize` to let the account owner request a supported size for the
+display currently being streamed. The stream follows mode changes and still honors
+`--stream-size` if supplied. For sizes the display cannot switch to, use `--stream-size`
+to scale the encoded output.
 
 The capture path hands NV12 surfaces directly to VideoToolbox. It requires hardware encoding,
 uses real-time mode with frame reordering disabled, and selects the dedicated H.264

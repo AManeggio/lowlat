@@ -30,6 +30,8 @@ mod window;
 
 #[cfg(any(target_os = "linux", windows))]
 pub use sys::Register;
+#[cfg(target_os = "macos")]
+pub use sys::modes;
 pub use sys::{Display, Error, Registration};
 #[cfg(windows)]
 pub use window::shows_windows;

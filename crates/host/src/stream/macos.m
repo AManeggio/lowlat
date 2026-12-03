@@ -510,3 +510,14 @@ bool lowlat_mac_display(uint32_t id, LowlatDisplay *display) {
     }
     return display->width >= 2 && display->height >= 2;
 }
+
+// Include 1x alternatives to the default HiDPI modes, so a request for a
+// smaller pixel raster can select the display's actual low-resolution mode.
+CFArrayRef lowlat_mac_display_modes(uint32_t id) {
+    @autoreleasepool {
+        NSDictionary *options = @{
+            (__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes: @YES,
+        };
+        return CGDisplayCopyAllDisplayModes(id, (__bridge CFDictionaryRef)options);
+    }
+}
